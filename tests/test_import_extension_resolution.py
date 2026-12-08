@@ -410,6 +410,121 @@ def test_query_string_does_not_affect_external_module(tmp_path):
     )
 
 
+# ── #5906 — dynamic import() with ?query / #fragment and stub protection ────
+
+
+def test_dynamic_import_query_string_resolves_without_phantom(tmp_path):
+    """The #5906 reproducer: `await import('./app.js?v=1')` must resolve to
+    the real `js/app.js` file node without minting a phantom stub or
+    overwriting the real node in the built graph."""
+    from graphify.build import build
+    from graphify.extract import extract
+
+    util = _write(tmp_path / "js" / "util.js", "export function helper(x) { return x + 1; }\n")
+    app = _write(
+        tmp_path / "js" / "app.js",
+        "import { helper } from './util.js?v=1';\n"
+        "export function main() { return helper(1); }\n",
+    )
+    both = _write(
+        tmp_path / "js" / "both.js",
+        "export async function both() { const a = await import('./app.js?v=1'); return a; }\n",
+    )
+
+    res = extract([app, both, util], root=tmp_path)
+    assert not any("?v=1" in str(n.get("source_file") or "") for n in res["nodes"]), (
+        f"Dynamic import with ?query must not mint a phantom node; got {res['nodes']}"
+    )
+
+    G = build([res], root=tmp_path)
+    app_nid = "js_app"
+    assert app_nid in G.nodes
+    assert G.nodes[app_nid]["source_file"] == "js/app.js"
+    assert G.nodes[app_nid]["label"] == "app.js"
+    assert G.nodes[app_nid].get("source_location") == "L1"
+
+    both_nid = "js_both"
+    assert G.has_edge(both_nid, app_nid)
+
+
+def test_dynamic_import_fragment_and_query_resolves(tmp_path):
+    """Dynamic import() with `#fragment` or `?query#fragment` must resolve to
+    the real file node and emit no phantom stub."""
+    from graphify.extract import extract
+
+    target = _write(tmp_path / "app.js", "export const x = 1;\n")
+    importer = _write(
+        tmp_path / "main.js",
+        "const a = import('./app.js#frag');\n"
+        "export async function load() { return await import('./app.js?v=2#frag'); }\n",
+    )
+    res = extract([target, importer], root=tmp_path)
+    assert not any(
+        "#frag" in str(n.get("source_file") or "") or "?v=2" in str(n.get("source_file") or "")
+        for n in res["nodes"]
+    )
+    dyn_targets = {e["target"] for e in res["edges"] if e["relation"] == "dynamic_import"}
+    assert "app" in dyn_targets
+
+
+def test_dynamic_import_alias_with_query_preserves_subpath_prefix(tmp_path):
+    """Dynamic import() through a `#app/*` tsconfig alias with `?v=1` must
+    keep the leading `#` prefix while stripping the trailing `?query`."""
+    from graphify.extract import extract
+
+    _write(
+        tmp_path / "tsconfig.json",
+        '{"compilerOptions":{"baseUrl":".","paths":{"#app/*":["src/*"],"@/*":["src/*"]}}}',
+    )
+    target = _write(tmp_path / "src" / "api.ts", "export const api = 1;\n")
+    importer = _write(
+        tmp_path / "src" / "view.ts",
+        "export async function load() {\n"
+        "  await import('#app/api.ts?v=1');\n"
+        "  await import('@/api.ts?raw');\n"
+        "}\n",
+    )
+    res = extract([target, importer], root=tmp_path)
+    assert not any(
+        "?v=1" in str(n.get("source_file") or "") or "?raw" in str(n.get("source_file") or "")
+        for n in res["nodes"]
+    )
+    dyn_targets = {e["target"] for e in res["edges"] if e["relation"] == "dynamic_import"}
+    assert "src_api" in dyn_targets
+
+
+def test_build_ast_stub_does_not_overwrite_located_ast_node():
+    """An unlocated AST stub sharing an id with a located AST node must not
+    overwrite the real source-backed node during build (#5906)."""
+    from graphify.build import build_from_json
+
+    extraction = {
+        "nodes": [
+            {
+                "id": "js_app",
+                "label": "app.js",
+                "file_type": "code",
+                "source_file": "js/app.js",
+                "source_location": "L1",
+                "_origin": "ast",
+            },
+            {
+                "id": "js_app",
+                "label": "./app.missing",
+                "file_type": "code",
+                "source_file": "js/app.missing",
+                "confidence": "EXTRACTED",
+                "_origin": "ast",
+            },
+        ],
+        "edges": [],
+    }
+    G = build_from_json(extraction)
+    assert G.nodes["js_app"]["label"] == "app.js"
+    assert G.nodes["js_app"]["source_file"] == "js/app.js"
+    assert G.nodes["js_app"]["source_location"] == "L1"
+
+
 def test_alias_directory_import_resolves_to_index_ts(tmp_path):
     """`from '$lib/queue'` where queue/ is a directory under src/lib/."""
     src = tmp_path / "src"

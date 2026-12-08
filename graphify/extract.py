@@ -197,6 +197,7 @@ from graphify.extractors.resolution import (  # noqa: E402,F401
     _resolve_js_import_path,
     _resolve_js_import_target,
     _resolve_js_module_path,
+    _strip_js_specifier_suffix,
     _resolve_lua_import_target,
     _resolve_cached,
     _probe_python_module_candidate,
@@ -2869,9 +2870,10 @@ def _resolve_rescued_specifier(
     specifiers the AST pass already emitted, without duplicating the
     resolution rules.
     """
-    if raw.startswith("."):
+    specifier = _strip_js_specifier_suffix(raw)
+    if specifier.startswith("."):
         resolved = _resolve_js_module_path(
-            Path(os.path.normpath(path.parent / raw))
+            Path(os.path.normpath(path.parent / specifier))
         )
         resolved_file = resolved if resolved is not None and resolved.is_file() else None
         return _make_id(str(resolved)), str(resolved), resolved_file, False
@@ -2879,22 +2881,22 @@ def _resolve_rescued_specifier(
     # "@/" -> "src/") before treating as external. Mirrors _import_js
     # logic so alias imports resolve to the same file node IDs the
     # extractor creates (#701).
-    resolved_alias = _resolve_tsconfig_alias(raw, aliases, base_url=base_url)
+    resolved_alias = _resolve_tsconfig_alias(specifier, aliases, base_url=base_url)
     if resolved_alias is not None:
         resolved_alias = _resolve_js_module_path(resolved_alias)
         resolved_file = (resolved_alias if resolved_alias is not None
                          and resolved_alias.is_file() else None)
         return _make_id(str(resolved_alias)), str(resolved_alias), resolved_file, False
     # Unmapped `@/` project-root convention fallback (#3357).
-    if raw.startswith("@/"):
-        resolved_unmapped = _resolve_js_module_path(raw, path.parent)
+    if specifier.startswith("@/"):
+        resolved_unmapped = _resolve_js_module_path(specifier, path.parent)
         if resolved_unmapped is not None and resolved_unmapped.is_file():
             return _make_id(str(resolved_unmapped)), str(resolved_unmapped), resolved_unmapped, False
     # Bare/scoped import (node_modules) - anchor to the PACKAGE, not the path
     # leaf: `lodash/fp/map` is a dependency on `lodash`, and `@a/utils` and
     # `@b/utils` are different packages that share a leaf.
-    parts = raw.split("/")
-    module_name = "/".join(parts[:2]) if raw.startswith("@") and len(parts) >= 2 else parts[0]
+    parts = specifier.split("/")
+    module_name = "/".join(parts[:2]) if specifier.startswith("@") and len(parts) >= 2 else parts[0]
     if not module_name:
         return None
     return _make_id(module_name), module_name, None, True

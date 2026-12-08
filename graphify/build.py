@@ -2012,6 +2012,16 @@ def build_from_json(extraction: dict, *, directed: bool = False, root: str | Pat
             # build host's layout into graph.json and MCP get_node (#3223).
             if "definition_file" in node:
                 node["definition_file"] = _norm_source_file(node["definition_file"], _root)
+            # An unlocated AST stub (e.g. a dangling regex-rescued import stub)
+            # must never overwrite an existing located AST node with the same id (#5906).
+            if (
+                node["id"] in G
+                and node.get("_origin") == "ast"
+                and not node.get("source_location")
+            ):
+                existing = G.nodes[node["id"]]
+                if existing.get("_origin") == "ast" and existing.get("source_location"):
+                    continue
         G.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
     node_set = set(G.nodes())
 

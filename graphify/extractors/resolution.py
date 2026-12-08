@@ -915,6 +915,16 @@ def _resolve_package_import(raw: str, start_dir: Path) -> "Path | None":
     resolved = _resolve_js_import_path(candidate)
     return resolved if resolved.is_file() else None
 
+def _strip_js_specifier_suffix(raw: str) -> str:
+    """Strip URL ``?query`` and ``#fragment`` suffixes from a JS/TS specifier.
+
+    Preserves a leading ``#`` for Node ``package.json`` subpath imports (#1269).
+    """
+    if raw.startswith("#"):
+        return "#" + raw[1:].split("#", 1)[0].split("?", 1)[0]
+    return raw.split("#", 1)[0].split("?", 1)[0]
+
+
 def _resolve_js_module_path(raw: str | Path, start_dir: Path | None = None) -> Path | None:
     """Resolve a JS/TS module path or specifier to a local source file.
 
@@ -927,13 +937,13 @@ def _resolve_js_module_path(raw: str | Path, start_dir: Path | None = None) -> P
         return _resolve_js_import_path(raw)
     if start_dir is None:
         return _resolve_js_import_path(Path(raw))
-    if raw.startswith("."):
-        # Strip ?query / #fragment before resolving, as bundlers do (#4860).
-        specifier = raw.split("#", 1)[0].split("?", 1)[0]
+    # Strip ?query / #fragment before resolving, as bundlers do (#4860, #5906).
+    specifier = _strip_js_specifier_suffix(raw)
+    if specifier.startswith("."):
         return _resolve_js_import_path(start_dir / specifier)
 
     aliases = _load_tsconfig_aliases(start_dir)
-    hit = _resolve_tsconfig_alias(raw, aliases,
+    hit = _resolve_tsconfig_alias(specifier, aliases,
                                   base_url=_load_tsconfig_base_url(start_dir))
     # A matching alias whose targets all miss on disk yields a phantom
     # candidate. tsc then falls back to normal module resolution, so keep
@@ -952,12 +962,12 @@ def _resolve_js_module_path(raw: str | Path, start_dir: Path | None = None) -> P
 
     # Node subpath imports (`#services/foo` via package.json `imports`). Tried
     # after tsconfig `paths` so an explicit alias keeps precedence (#1269).
-    if raw.startswith("#"):
-        hit = _resolve_package_import(raw, start_dir)
+    if specifier.startswith("#"):
+        hit = _resolve_package_import(specifier, start_dir)
         if hit is not None:
             return hit
 
-    workspace_hit = _resolve_workspace_import(raw, start_dir)
+    workspace_hit = _resolve_workspace_import(specifier, start_dir)
     if workspace_hit is not None:
         return workspace_hit
 
